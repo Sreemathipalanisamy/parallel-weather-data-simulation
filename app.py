@@ -265,24 +265,24 @@ def get_metrics():
             resp = make_response(jsonify(fallback))
         resp.headers['Cache-Control'] = 'no-store'
         return resp
-    try:
-        with open(METRICS_FILE, 'r') as f:
-            payload = json.load(f)
-            # If metrics file exists but is missing values, fill with fallback
+        try:
+            with open(METRICS_FILE, 'r') as f:
+                payload = json.load(f)
+                # If metrics file exists but is missing values, fill with fallback
+                fallback = _compute_fallback_metrics()
+                if isinstance(payload, dict) and isinstance(fallback, dict):
+                    for k, v in fallback.items():
+                        if k not in payload or payload.get(k) in (None, {}):
+                            payload[k] = v
+                resp = make_response(jsonify(payload))
+                resp.headers['Cache-Control'] = 'no-store'
+                return resp
+        except Exception:
+            # On error reading metrics, serve fallback
             fallback = _compute_fallback_metrics()
-            if isinstance(payload, dict) and isinstance(fallback, dict):
-                for k, v in fallback.items():
-                    if k not in payload or payload.get(k) in (None, {}):
-                        payload[k] = v
-            resp = make_response(jsonify(payload))
+            resp = make_response(jsonify(fallback), 200)
             resp.headers['Cache-Control'] = 'no-store'
             return resp
-    except Exception:
-        # On error reading metrics, serve fallback
-        fallback = _compute_fallback_metrics()
-        resp = make_response(jsonify(fallback), 200)
-        resp.headers['Cache-Control'] = 'no-store'
-        return resp
 
 @app.route('/api/processor-info')
 def get_processor_info():

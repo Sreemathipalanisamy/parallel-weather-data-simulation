@@ -120,33 +120,31 @@ def fetch_weather_data(
     rank = comm.Get_rank()
     size = comm.Get_size()
 
-    # Config broadcast (Broadcast)
+    # Broadcast
     if rank == 0:
         config = {
             'api_key': os.environ.get('OPENWEATHER_API_KEY', ''),
-            'timeout': 4.0,  # keep requests snappy for demo
+            'timeout': 4.0, 
         }
     else:
         config = None
     config = comm.bcast(config, root=0)
 
-    # Build work distribution (Scatter)
-    # Keep root (rank 0) as coordinator for progress/UI; workers are 1..size-1
+    # Scatter
     worker_count = max(size - 1, 1)
     if size == 1:
-        # Degenerate non-MPI fallback (single process)
+        
         worker_chunks: List[List[Dict[str, Any]]] = [districts]
     else:
-        worker_chunks = [[]]  # placeholder for root
+        worker_chunks = [[]]
         for i in range(worker_count):
             s, e = _chunk_indices(len(districts), worker_count, i)
             worker_chunks.append(districts[s:e])
 
-    # Per-rank alert thresholds to demonstrate Scatter
     if rank == 0:
         thresholds = [None]
         for r in range(1, size):
-            # simple varying thresholds per rank for demo
+            
             thresholds.append({
                 'temp_gt': 28 + (r % 5),
                 'humidity_gt': 70 + (r % 5) * 3,
@@ -158,7 +156,6 @@ def fetch_weather_data(
     my_chunk: List[Dict[str, Any]] = comm.scatter(worker_chunks, root=0) if size > 1 else worker_chunks[0]
     my_thresholds: Dict[str, float] = comm.scatter(thresholds, root=0) if size > 1 else {'temp_gt': 30, 'humidity_gt': 80}
 
-    # Precompute neighbor adjacency on root and broadcast
     if rank == 0:
         name_to_idx = {d['name']: i for i, d in enumerate(districts)}
         adjacency: Dict[str, List[str]] = {}
@@ -174,11 +171,10 @@ def fetch_weather_data(
         adjacency = None
     adjacency = comm.bcast(adjacency, root=0)
 
-    # Synchronize start (Barrier)
     comm.Barrier()
     t0 = MPI.Wtime()
 
-    # Blocking start signal from root to workers (Send/Recv)
+    # Blocking start signal from root to workers
     if size > 1:
         if rank == 0:
             for r in range(1, size):
@@ -188,12 +184,12 @@ def fetch_weather_data(
 
     # Initialize progress file from root
     if rank == 0:
-        # Root knows how many items per worker from worker_chunks
+    
         ranks_progress = {}
         total_map = {}
         started_at_str = datetime.now().isoformat()
         if size > 1:
-            # include coordinator rank 0 as a visible row (no work)
+            
             total_map['0'] = 0
             ranks_progress['0'] = {'done': 0, 'total': 0}
             for r in range(1, size):
@@ -212,11 +208,11 @@ def fetch_weather_data(
             'ranks': ranks_progress,
         })
 
-    # Each worker performs its fetch and non-blocking progress (Isend)
+    # Each worker performs its fetch and non-blocking
     local_results: List[Dict[str, Any]] = []
     local_alerts: List[Dict[str, Any]] = []
     local_request_durations: List[float] = []
-    # History and anomalies
+    # History
     history_dir = 'mpi_output'
     if rank == 0 and size == 1:
         _ensure_parent_dir(os.path.join(history_dir, 'dummy'))
@@ -241,7 +237,6 @@ def fetch_weather_data(
     local_max_name = ''
     local_min_name = ''
 
-    # Root will act as progress collector; it does no fetching when multiple ranks
     if size == 1 or rank != 0:
         total_items = len(my_chunk)
         done_items = 0
@@ -252,7 +247,6 @@ def fetch_weather_data(
             duration = time.perf_counter() - t_req0
             local_request_durations.append(duration)
 
-            # enrich with rank metadata
             item['processor_rank'] = rank
             item['total_processors'] = size
             # maintain history circular buffer (last 10)
@@ -270,14 +264,12 @@ def fetch_weather_data(
                 hlist = hlist[-10:]
             history_map[item['district']] = hlist
 
-            # anomaly detection using z-score threshold
             z_threshold = 2.0
-            # temperature spike/drop
             temps = [r['temperature_c'] for r in hlist if r.get('temperature_c') is not None]
             hums = [r['humidity_pct'] for r in hlist if r.get('humidity_pct') is not None]
             rains = [r['rainfall_mm'] for r in hlist if r.get('rainfall_mm') is not None]
             winds = [r['wind_speed_ms'] for r in hlist if r.get('wind_speed_ms') is not None]
-            # helper to classify severity by abs z
+
             def sev_for(z: float) -> str:
                 az = abs(z)
                 if az >= 3.0:
@@ -314,7 +306,6 @@ def fetch_weather_data(
                     district_anomaly_types.append('humidity_extreme')
                     district_anomaly_sev = sev if district_anomaly_sev is None else max(district_anomaly_sev, sev, key=lambda s: ['low','medium','high','critical'].index(s))
 
-            # rainfall onset: last was 0 and now > 0
             if len(rains) >= 2 and rains[-2] == 0 and (latest_rain or 0) > 0:
                 sev = 'medium'
                 anomaly_reports_local.append({'district': item['district'], 'type': 'rain_onset', 'severity': sev, 'z_score': None})
@@ -336,7 +327,6 @@ def fetch_weather_data(
 
             local_results.append(item)
 
-            # stats accumulation only if we have temperature
             if 'temperature_c' in item and isinstance(item['temperature_c'], (int, float)):
                 temp = float(item['temperature_c'])
                 local_temp_sum += temp
@@ -349,7 +339,6 @@ def fetch_weather_data(
                     local_min_temp = temp
                     local_min_name = item['district']
 
-            # alerts based on scattered thresholds
             exceed = 0
             if 'temperature_c' in item and isinstance(item['temperature_c'], (int, float)) and item['temperature_c'] > my_thresholds['temp_gt']:
                 exceed += 1
@@ -375,19 +364,17 @@ def fetch_weather_data(
             if size > 1:
                 req = comm.isend({'rank': rank, 'done': done_items, 'total': total_items}, dest=0, tag=TAG_PROGRESS)
                 pending_reqs.append(req)
-                # throttle outstanding requests
+              
                 if len(pending_reqs) > 8:
                     pending_reqs[0].wait()
                     pending_reqs = pending_reqs[1:]
 
-        # flush outstanding progress sends
         for req in pending_reqs:
             try:
                 req.wait()
             except Exception:
                 pass
 
-        # persist history for this rank
         try:
             _ensure_parent_dir(history_path)
             with open(history_path, 'w') as f:
@@ -395,11 +382,10 @@ def fetch_weather_data(
         except Exception:
             pass
 
-        # blocking notify done (Send)
         if size > 1:
             comm.send({'rank': rank, 'done': done_items, 'total': total_items}, dest=0, tag=TAG_DONE)
 
-    # Root collects progress using non-blocking receives (Irecv)
+    # Root collects progress using non-blocking receives
     if size > 1 and rank == 0:
         finished = {r: False for r in range(1, size)}
         ranks_progress: Dict[str, Dict[str, int]] = {
